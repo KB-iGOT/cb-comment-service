@@ -81,6 +81,15 @@ public class CommentServiceImpl implements CommentService {
   @Value("${default.offset}")
   private int defaultOffset;
 
+  /**
+   * Max number of comment ids sent to Postgres in a single IN (...) query. Postgres JDBC allows at
+   * most 65,535 bind parameters per statement, so content with more comments than this would fail.
+   * Used only by the search APIs (/search, /v2/search, /v3/search): only the latest N
+   * firstLevelNodes (stored oldest -> newest) are loaded.
+   */
+  @Value("${comment.search.max.ids:1000}")
+  private int maxSearchIds = 1000;
+
   private final CommentTreeRepository commentTreeRepository;
 
   private final AccessTokenValidator accessTokenValidator;
@@ -601,7 +610,7 @@ public class CommentServiceImpl implements CommentService {
       List<String> childNodeList, CommentTree commentTree, String version) {
     Pageable pageable = PageRequest.of(offset, limit,
         Sort.by(Sort.Direction.DESC, Constants.CREATED_DATE));
-    List<Comment> comments = commentRepository.findByCommentIdIn(childNodeList, pageable)
+    List<Comment> comments = commentRepository.findByCommentIdIn(latestCommentIds(childNodeList), pageable)
         .getContent();
 
     EnrichedUsers enrichedUsers = enrichUsersFromComments(comments);
@@ -633,6 +642,19 @@ public class CommentServiceImpl implements CommentService {
     Optional.ofNullable(comments)
         .ifPresent(commentsList -> commentsResoponseDTO.setCommentCount(childNodeList.size()));
     return objectMapper.convertValue(commentsResoponseDTO, Map.class);
+  }
+
+  /**
+   * Returns only the latest {@code maxSearchIds} comment ids. Comment ids are appended to the tree
+   * as comments are created, so the tail of the list holds the most recent comments.
+   */
+  List<String> latestCommentIds(List<String> commentIds) {
+    if (commentIds == null || maxSearchIds <= 0 || commentIds.size() <= maxSearchIds) {
+      return commentIds;
+    }
+    log.info("CommentServiceImpl::latestCommentIds: {} comment ids found, loading latest {}",
+        commentIds.size(), maxSearchIds);
+    return commentIds.subList(commentIds.size() - maxSearchIds, commentIds.size());
   }
 
   private Map<String, Object> fetchCourseDetails(String courseId) {
@@ -888,7 +910,7 @@ public class CommentServiceImpl implements CommentService {
     log.info(LOG_FETCH_COMMENTS_FROM_REDIS);
     Pageable pageable = PageRequest.of(offset, limit,
         Sort.by(Sort.Direction.DESC, Constants.CREATED_DATE));
-    List<Comment> comments = commentRepository.findByCommentIdIn(childNodeList, pageable)
+    List<Comment> comments = commentRepository.findByCommentIdIn(latestCommentIds(childNodeList), pageable)
         .getContent();
 
     EnrichedUsers enrichedUsers = enrichUsersFromComments(comments);
