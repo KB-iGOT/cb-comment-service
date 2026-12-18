@@ -89,6 +89,15 @@ public class CommentServiceImpl implements CommentService {
   @Value("${default.offset}")
   private int defaultOffset;
 
+  /**
+   * Max number of comment ids sent to Postgres in a single IN (...) query. Postgres JDBC allows at
+   * most 65,535 bind parameters per statement, so content with more comments than this would fail.
+   * Used only by the search APIs (/search, /v2/search, /v3/search): only the latest N
+   * firstLevelNodes (stored oldest -> newest) are loaded.
+   */
+  @Value("${comment.search.max.ids:1000}")
+  private int maxSearchIds = 1000;
+
   @Autowired
   private CommentTreeRepository commentTreeRepository;
 
@@ -595,7 +604,10 @@ public class CommentServiceImpl implements CommentService {
     Map<String, Object> resultMap = new HashMap<>();
     Pageable pageable = PageRequest.of(offset, limit,
         Sort.by(Sort.Direction.DESC, Constants.CREATED_DATE));
-    List<Comment> comments = commentRepository.findByCommentIdIn(childNodeList, pageable)
+    // only the latest comment.search.max.ids (default 1000) ids are searched;
+    // childNodeList keeps all ids and is used only for commentCount
+    List<String> searchCommentIds = latestCommentIds(childNodeList);
+    List<Comment> comments = commentRepository.findByCommentIdIn(searchCommentIds, pageable)
         .getContent();
     List<Object> userList = new ArrayList<>();
     Set<String> uniqueTaggedUserIds = new HashSet<>();
@@ -674,6 +686,19 @@ public class CommentServiceImpl implements CommentService {
         .ifPresent(commentsList -> commentsResoponseDTO.setCommentCount(childNodeList.size()));
     resultMap = objectMapper.convertValue(commentsResoponseDTO, Map.class);
     return resultMap;
+  }
+
+  /**
+   * Returns only the latest {@code maxSearchIds} comment ids. Comment ids are appended to the tree
+   * as comments are created, so the tail of the list holds the most recent comments.
+   */
+  List<String> latestCommentIds(List<String> commentIds) {
+    if (commentIds == null || maxSearchIds <= 0 || commentIds.size() <= maxSearchIds) {
+      return commentIds;
+    }
+    log.info("CommentServiceImpl::latestCommentIds: {} comment ids found, loading latest {}",
+        commentIds.size(), maxSearchIds);
+    return commentIds.subList(commentIds.size() - maxSearchIds, commentIds.size());
   }
 
   private Map<String, Object> fetchCourseDetails(String courseId) {
@@ -973,7 +998,10 @@ public class CommentServiceImpl implements CommentService {
     Map<String, Object> resultMap = new HashMap<>();
     Pageable pageable = PageRequest.of(offset, limit,
         Sort.by(Sort.Direction.DESC, Constants.CREATED_DATE));
-    List<Comment> comments = commentRepository.findByCommentIdIn(childNodeList, pageable)
+    // only the latest comment.search.max.ids (default 1000) ids are searched;
+    // childNodeList keeps all ids and is used only for commentCount
+    List<String> searchCommentIds = latestCommentIds(childNodeList);
+    List<Comment> comments = commentRepository.findByCommentIdIn(searchCommentIds, pageable)
         .getContent();
     List<Object> userList = new ArrayList<>();
     Set<String> uniqueTaggedUserIds = new HashSet<>();
